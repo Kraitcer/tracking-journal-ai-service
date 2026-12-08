@@ -7,7 +7,13 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from app.api.sse import event_stream
-from app.schemas import AnswerRequest, AnswerResponse, EditRequest, EditResponse
+from app.schemas import (
+    AnswerRequest,
+    AnswerResponse,
+    EditRequest,
+    EditResponse,
+    ModelCatalog,
+)
 from app.services.service import AIService
 
 router = APIRouter()
@@ -35,6 +41,17 @@ async def root() -> dict[str, str]:
 async def health() -> dict[str, str]:
     """Подтверждает доступность приложения без проверки внешних провайдеров."""
     return {"status": "ok"}
+
+
+@router.get(
+    "/v1/models",
+    response_model=ModelCatalog,
+    tags=["AI"],
+    summary="List AIhere chat models and token prices",
+)
+async def list_models(ai_service: ServiceDependency) -> ModelCatalog:
+    """Возвращает каталог AIhere с признаком устаревших данных."""
+    return await ai_service.list_models()
 
 
 @router.post(

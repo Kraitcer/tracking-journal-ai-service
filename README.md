@@ -74,6 +74,18 @@ deployment configuration.
 Use the **Try it out** button in Swagger. The service accepts and returns JSON.
 Provider requests are made only when an endpoint is called.
 
+### List chat models
+
+`GET /v1/models` fetches AIhere's chat-model catalog on demand using
+`AIHERE_API_KEY`. It returns `{"models": [...], "stale": false}` with the
+model IDs, names, families, context sizes, and input/output prices in rubles
+per million tokens. Results are cached in memory for five minutes per service
+process. If a temporary provider failure occurs after a successful fetch, the
+last catalog is returned with `stale: true`; its prices may be outdated. A
+retry is attempted after 30 seconds. A failure without a cached catalog is
+returned as an error. Service startup and health checks do not depend on the
+catalog being available.
+
 ### Answer without external search
 
 `POST /v1/answers`
@@ -87,13 +99,10 @@ Provider requests are made only when an endpoint is called.
 
 The optional `model` field selects an AIhere model for this request. It is
 available on `/v1/answers`, `/v1/edits`, and their SSE variants. If omitted,
-the service uses `AIHERE_MODEL`. Accepted IDs reported by AIhere are
-`gemini-3-8-flash`, `gemini-3-8-flash-openai`, `claude-haiku-5-5`,
-`claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5`, `gpt-6-luna`,
-`gpt-5-6-terra`, `gpt-6-1-sol`, `gpt-6-astra`, `kimi-k3`,
-`deepseek-v4-1-flash`, and `grok-4-7`. Unknown model IDs are rejected with
-HTTP 422. If AIhere fails over to Amvera, the configured `AMVERA_MODEL` is
-used instead.
+the service uses `AIHERE_MODEL`. The service checks the ID's format but does
+not maintain a fixed model allowlist; AIhere determines whether a model is
+available when the request is made. If AIhere fails over to Amvera, the
+configured `AMVERA_MODEL` is used instead.
 
 ### Answer with web search and images
 

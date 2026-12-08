@@ -130,15 +130,87 @@ def test_request_can_select_aihere_model_for_answer_and_edit():
     assert edit_client_model.models == [model]
 
 
-def test_request_rejects_unlisted_aihere_model():
-    amvera = FakeAmvera()
-    response = build_client(amvera=amvera).post(
-        "/v1/answers",
-        json={"question": "Question", "model": "gemini-3-6-flash"},
-    )
+def test_new_model_ids_are_forwarded_without_a_fixed_allowlist():
+    model = "new-provider-model-123"
+    for path, payload in (
+        ("/v1/answers", {"question": "Question"}),
+        ("/v1/edits", {"action": "rewrite", "text": "Original"}),
+    ):
+        outputs = [json.dumps({"suggested_text": "Edited."})] if path == "/v1/edits" else None
+        completion = FakeAmvera(outputs)
+        response = build_client(amvera=completion).post(
+            path, json={**payload, "model": model}
+        )
+        assert response.status_code == 200
+        assert completion.models == [model]
 
+
+def test_empty_model_id_is_rejected():
+    response = build_client().post(
+        "/v1/answers", json={"question": "Question", "model": ""}
+    )
     assert response.status_code == 422
-    assert amvera.models == []
+
+
+def test_model_catalog_is_fetched_lazily_and_cached(monkeypatch):
+    models = [
+        {
+            "id": "new-model",
+            "name": "New Model",
+            "family": "Example",
+            "context_tokens": 1000,
+            "price_input_per_1m": 10.0,
+            "price_output_per_1m": 20.0,
+        }
+    ]
+    calls = []
+
+    async def list_models(self):
+        calls.append(True)
+        return models
+
+    monkeypatch.setattr("app.api.providers.AiHereClient.list_models", list_models)
+    client = build_client()
+    assert client.get("/health").status_code == 200
+    assert calls == []
+    assert client.get("/v1/models").json() == {"models": models, "stale": False}
+    assert client.get("/v1/models").json() == {"models": models, "stale": False}
+    assert len(calls) == 1
+
+
+def test_model_catalog_failure_and_stale_cache_recovery(monkeypatch):
+    models = [{
+        "id": "model", "name": "Model", "family": "Example",
+        "context_tokens": 1000, "price_input_per_1m": 10, "price_output_per_1m": 20,
+    }]
+    results = [
+        ProviderError("aihere", "Unavailable", 504, code="timeout"),
+        models,
+        ProviderError("aihere", "Unavailable", 504, code="timeout"),
+        [{**models[0], "price_input_per_1m": 15}],
+    ]
+
+    async def list_models(self):
+        result = results.pop(0)
+        if isinstance(result, ProviderError):
+            raise result
+        return result
+
+    monkeypatch.setattr("app.api.providers.AiHereClient.list_models", list_models)
+    client = build_client()
+    failed = client.get("/v1/models")
+    assert failed.status_code == 504
+    assert failed.json()["error"]["code"] == "aihere_timeout"
+    assert client.get("/v1/models").json()["stale"] is False
+    client.app.state.ai_service._model_catalog_expires = 0
+    stale = client.get("/v1/models").json()
+    assert stale["stale"] is True
+    assert stale["models"][0]["price_input_per_1m"] == 10
+    assert client.get("/v1/models").json()["stale"] is True
+    client.app.state.ai_service._model_catalog_expires = 0
+    refreshed = client.get("/v1/models").json()
+    assert refreshed["stale"] is False
+    assert refreshed["models"][0]["price_input_per_1m"] == 15
 
 
 def test_web_search_sources_citations_and_images_are_bound_by_service():

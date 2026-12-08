@@ -5,7 +5,9 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, Protocol
 
 import httpx
+from pydantic import TypeAdapter, ValidationError
 
+from app.schemas import ChatModel
 from settings import Settings
 
 logger = logging.getLogger("tracking_journal_ai")
@@ -181,6 +183,47 @@ class AiHereClient:
     def __init__(self, settings: Settings):
         """Создаёт клиент с настройками API, модели и таймаута запросов."""
         self.settings = settings
+
+    async def list_models(self) -> list[ChatModel]:
+        """Получает актуальный каталог чат-моделей и их цены."""
+        if not self.settings.aihere_api_key:
+            raise ProviderError(
+                "aihere", "Set AIHERE_API_KEY before requesting models.",
+                503, code="configuration_error",
+            )
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.settings.request_timeout_seconds
+            ) as client:
+                response = await client.get(
+                    f"{self.settings.aihere_base_url}/chats/models",
+                    headers={"Authorization": f"Bearer {self.settings.aihere_api_key}"},
+                )
+                response.raise_for_status()
+                data = response.json()
+        except httpx.TimeoutException as exc:
+            raise ProviderError(
+                "aihere", "AIhere request timed out.", 504, code="timeout"
+            ) from exc
+        except httpx.HTTPStatusError as exc:
+            raise _provider_http_error(
+                "aihere", exc.response, self.settings.expose_provider_error_body
+            ) from exc
+        except httpx.RequestError as exc:
+            raise ProviderError(
+                "aihere", "Could not connect to AIhere.", code="connection_error"
+            ) from exc
+        except ValueError as exc:
+            raise ProviderError(
+                "aihere", "AIhere returned invalid JSON.", code="invalid_json"
+            ) from exc
+        try:
+            return TypeAdapter(list[ChatModel]).validate_python(data)
+        except ValidationError as exc:
+            raise ProviderError(
+                "aihere", "AIhere returned an invalid model catalog.",
+                code="invalid_response",
+            ) from exc
 
     async def complete(
         self, messages: list[dict[str, str]], model: str | None = None

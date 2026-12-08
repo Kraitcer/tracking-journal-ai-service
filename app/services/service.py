@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import TypeVar
@@ -25,6 +26,7 @@ from app.schemas import (
     EditRequest,
     EditResponse,
     ImageBlock,
+    ModelCatalog,
     Source,
     UserRecord,
 )
@@ -82,8 +84,42 @@ class AIService:
             assert amvera is not None
             self.llm = amvera
         self.tavily = tavily or TavilyClient(settings)
+        self._catalog_client = AiHereClient(settings)
+        self._model_catalog: ModelCatalog | None = None
+        self._model_catalog_expires = 0.0
+        self._model_catalog_lock = asyncio.Lock()
         self._active_requests = 0
         self._request_lock = asyncio.Lock()
+
+    async def list_models(self) -> ModelCatalog:
+        """Лениво загружает каталог и кэширует его на пять минут."""
+        async with self._model_catalog_lock:
+            if (
+                self._model_catalog is not None
+                and time.monotonic() < self._model_catalog_expires
+            ):
+                return self._model_catalog
+            try:
+                models = await self._catalog_client.list_models()
+            except ProviderError as exc:
+                if self._model_catalog is not None and exc.code in {
+                    "aihere_timeout",
+                    "aihere_connection_error",
+                    "aihere_rate_limit",
+                    "aihere_gateway_error",
+                    "aihere_upstream_error",
+                }:
+                    self._model_catalog = self._model_catalog.model_copy(
+                        update={"stale": True}
+                    )
+                    self._model_catalog_expires = time.monotonic() + 30
+                    return self._model_catalog
+                raise ServiceError(
+                    str(exc), exc.status_code, exc.code, exc.provider_response
+                ) from exc
+            self._model_catalog = ModelCatalog(models=models, stale=False)
+            self._model_catalog_expires = time.monotonic() + 300
+            return self._model_catalog
 
     async def answer(
         self,

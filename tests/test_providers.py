@@ -58,6 +58,34 @@ def complete(client, model=None):
     )
 
 
+def test_aihere_model_catalog_uses_documented_endpoint(settings, mock_http):
+    models = [{
+        "id": "new-model", "name": "New Model", "family": "Example",
+        "context_tokens": 1000, "price_input_per_1m": 10, "price_output_per_1m": 20,
+    }]
+    requests = mock_http(httpx.Response(200, json=models))
+    result = asyncio.run(AiHereClient(settings).list_models())
+    assert [model.model_dump() for model in result] == models
+    assert requests[0].method == "GET"
+    assert str(requests[0].url) == "https://api.aihere.ru/api/v1/chats/models"
+    assert requests[0].headers["authorization"] == "Bearer private-aihere-key"
+
+
+@pytest.mark.parametrize("data", [{}, [{"id": "incomplete"}]])
+def test_aihere_rejects_malformed_model_catalog(settings, mock_http, data):
+    mock_http(httpx.Response(200, json=data))
+    with pytest.raises(ProviderError) as caught:
+        asyncio.run(AiHereClient(settings).list_models())
+    assert caught.value.code == "aihere_invalid_response"
+
+
+def test_aihere_catalog_authentication_failure_is_explicit(settings, mock_http):
+    mock_http(httpx.Response(401))
+    with pytest.raises(ProviderError) as caught:
+        asyncio.run(AiHereClient(settings).list_models())
+    assert caught.value.code == "aihere_authentication_error"
+
+
 @pytest.mark.parametrize(
     "data,code",
     [
