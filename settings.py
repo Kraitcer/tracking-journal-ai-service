@@ -16,6 +16,7 @@ class Settings:
     aihere_api_key: str = ""
     aihere_base_url: str = "https://api.aihere.ru/api/v1"
     aihere_model: str = ""
+    ai_service_token: str = ""
     amvera_api_key: str = ""
     amvera_base_url: str = "https://inference.waw0.amvera.ru/v1"
     amvera_model: str = ""
@@ -42,6 +43,7 @@ class Settings:
                 "AIHERE_BASE_URL", "https://api.aihere.ru/api/v1"
             ).rstrip("/"),
             aihere_model=os.getenv("AIHERE_MODEL", "").strip(),
+            ai_service_token=os.getenv("AI_SERVICE_TOKEN", "").strip(),
             amvera_api_key=os.getenv("AMVERA_API_KEY", "").strip(),
             amvera_base_url=os.getenv(
                 "AMVERA_BASE_URL", "https://inference.waw0.amvera.ru/v1"

@@ -1,11 +1,14 @@
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.api.providers import CompletionResult, ProviderError
 from app.services.service import AIService
 from main import create_app
 from settings import Settings
+
+TEST_SERVICE_TOKEN = "test-ai-service-token-at-least-32-bytes"
 
 
 class FakeAmvera:
@@ -72,6 +75,7 @@ def build_client(amvera=None, tavily=None, settings=None):
             amvera_api_key="test-key",
             amvera_model="test-model",
             tavily_api_key="test-search-key",
+            ai_service_token=TEST_SERVICE_TOKEN,
         )
     )
     app.state.ai_service = AIService(
@@ -80,11 +84,14 @@ def build_client(amvera=None, tavily=None, settings=None):
             amvera_api_key="test-key",
             amvera_model="test-model",
             tavily_api_key="test-search-key",
+            ai_service_token=TEST_SERVICE_TOKEN,
         ),
         amvera=amvera or FakeAmvera(),
         tavily=tavily or FakeTavily(),
     )
-    return TestClient(app)
+    return TestClient(
+        app, headers={"Authorization": f"Bearer {TEST_SERVICE_TOKEN}"}
+    )
 
 
 def test_health_and_swagger_are_available_without_provider_calls():
@@ -95,6 +102,47 @@ def test_health_and_swagger_are_available_without_provider_calls():
     schema = client.get("/openapi.json").json()
     assert "/v1/answers" in schema["paths"]
     assert "/v1/answers/events" in schema["paths"]
+    assert schema["paths"]["/v1/answers"]["post"]["security"]
+
+
+def test_ai_api_requires_a_valid_service_token():
+    settings = Settings(
+        amvera_api_key="test-key",
+        amvera_model="test-model",
+        ai_service_token=TEST_SERVICE_TOKEN,
+    )
+    app = create_app(settings)
+
+    assert TestClient(app).get("/health").status_code == 200
+    assert TestClient(
+        app, headers={"Authorization": "Bearer invalid"}
+    ).post("/v1/answers", json={"question": "Question"}).status_code == 401
+    assert TestClient(
+        app, headers={"Authorization": f"Bearer {TEST_SERVICE_TOKEN}"}
+    ).get("/health").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "method,path,payload",
+    [
+        ("GET", "/v1/models", None),
+        ("POST", "/v1/answers", {"question": "Question"}),
+        ("POST", "/v1/edits", {"action": "rewrite", "text": "Text"}),
+        ("POST", "/v1/answers/events", {"question": "Question"}),
+        ("POST", "/v1/edits/events", {"action": "rewrite", "text": "Text"}),
+    ],
+)
+def test_all_ai_operation_routes_require_service_auth(method, path, payload):
+    settings = Settings(ai_service_token=TEST_SERVICE_TOKEN)
+    client = TestClient(create_app(settings))
+    response = client.request(method, path, json=payload)
+
+    assert response.status_code == 401
+
+
+def test_ai_service_refuses_to_start_without_a_strong_token():
+    with pytest.raises(ValueError, match="AI_SERVICE_TOKEN"):
+        create_app(Settings(ai_service_token="too-short"))
 
 
 def test_answer_without_web_search_does_not_call_tavily():

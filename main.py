@@ -15,6 +15,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     Использует переданные настройки или загружает их из окружения.
     """
+    resolved_settings = settings or Settings.from_env()
+    if len(resolved_settings.ai_service_token.encode("utf-8")) < 32:
+        raise ValueError("AI_SERVICE_TOKEN must be at least 32 UTF-8 bytes.")
+
     application = FastAPI(
         title="Tracking Journal AI Service",
         description=(
@@ -24,7 +28,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version="0.1.0",
         lifespan=lifespan,
     )
-    application.state.ai_service = AIService(settings or Settings.from_env())
+    application.state.ai_service_token = resolved_settings.ai_service_token
+    application.state.ai_service = AIService(resolved_settings)
     register_middlewares(application)
     register_exception_handlers(application)
     application.include_router(router)

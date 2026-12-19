@@ -1,8 +1,8 @@
 # Tracking Journal AI Service
 
-Standalone FastAPI service for experimenting with AI answers, web research,
-supplied journal records, and text edits. It does not connect to the Tracking
-Journal client, NestJS server, or application database.
+Standalone FastAPI service for AI answers, web research, supplied journal
+records, and text edits. NestJS calls this service server-to-server; it does not
+connect directly to the browser or the application database.
 
 ## Requirements
 
@@ -14,6 +14,8 @@ Journal client, NestJS server, or application database.
 
 Copy `.env.example` to `.env` and set `AIHERE_API_KEY`, `AIHERE_MODEL`,
 `AMVERA_API_KEY`, and `AMVERA_MODEL`; set `TAVILY_API_KEY` when using web search.
+Set `AI_SERVICE_TOKEN` to the same random secret (at least 32 bytes) configured
+for the NestJS API and SMART worker.
 The service reads environment variables directly; the `.env` file is a
 configuration template and is not loaded automatically. In PowerShell, load it
 with:
@@ -36,8 +38,9 @@ From this directory:
 ```
 
 Open [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs). The OpenAPI schema
-is available at `/openapi.json`; `/health` is local-only and does not call any
-external provider.
+is available at `/openapi.json`; `/health` returns only status and does not call
+any external provider. The API docs expose the bearer authorization control for
+testing protected AI routes.
 
 Alternatively, activate the prepared venv and run Uvicorn:
 
@@ -209,6 +212,7 @@ relying on a generated answer.
 | `AIHERE_API_KEY` | unset | Primary AIhere chat API credential |
 | `AIHERE_BASE_URL` | `https://api.aihere.ru/api/v1` | AIhere API base URL |
 | `AIHERE_MODEL` | unset | AIhere model ID, e.g. `gpt-5-6-luna` |
+| `AI_SERVICE_TOKEN` | required | Shared secret for API/worker-to-AI authentication; at least 32 bytes |
 | `AMVERA_API_KEY` | unset | Amvera LLM Inference API credential |
 | `AMVERA_BASE_URL` | `https://inference.waw0.amvera.ru/v1` | OpenAI-compatible API base URL |
 | `AMVERA_MODEL` | unset | Amvera fallback model identifier |
@@ -307,15 +311,18 @@ provider timed out after processing the request. Both providers receive the
 same user prompt and context.
 
 Requests have bounded field sizes, a 1 MB Content-Length limit, a combined
-context cap, provider timeouts, and a concurrent request limit. This service is
-for local testing only: it has no authentication and must not be exposed publicly
-or connected directly to a browser. AI inputs are sent to the configured model
-provider. When web search is enabled, the user's question is also sent to Tavily.
-
-Before integrating through NestJS, add service-to-service authentication and
-have NestJS authenticate the user, authorize and select records, apply usage
-limits, and only then call this API. A user ID supplied by a client is not an
-authorization mechanism.
+context cap, provider timeouts, and a concurrent request limit. AI operation
+routes require `Authorization: Bearer <AI_SERVICE_TOKEN>`; the token is checked
+with a constant-time comparison and the application refuses to start if it is
+missing or shorter than 32 bytes. The root, `/health`, and API documentation
+remain available for status checks and discovery; they do not call AI providers.
+Keep the service on a private network and do not connect it directly to a
+browser; network isolation and service authentication are separate protections.
+NestJS must authenticate the user,
+authorize and select records, apply usage limits, and only then call this API.
+A user ID supplied by a client is not an authorization mechanism. AI inputs
+are sent to the configured model provider. When web search is enabled, the
+user's question is also sent to Tavily.
 
 ## Tests
 

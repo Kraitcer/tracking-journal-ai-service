@@ -18,12 +18,15 @@ from app.api.providers import (
 from main import create_app
 from settings import Settings
 
+TEST_SERVICE_TOKEN = "test-ai-service-token-at-least-32-bytes"
+
 
 @pytest.fixture
 def settings():
     return Settings(
         aihere_api_key="private-aihere-key",
         aihere_model="gpt-5-6-luna",
+        ai_service_token=TEST_SERVICE_TOKEN,
         amvera_api_key="private-test-key",
         amvera_model="test-model",
         tavily_api_key="private-search-key",
@@ -55,6 +58,13 @@ def mock_http(monkeypatch):
 def complete(client, model=None):
     return asyncio.run(
         client.complete([{"role": "user", "content": "private-prompt"}], model)
+    )
+
+
+def authenticated_client(settings):
+    return TestClient(
+        create_app(settings),
+        headers={"Authorization": f"Bearer {settings.ai_service_token}"},
     )
 
 
@@ -418,7 +428,7 @@ def test_error_codes_reach_json_and_sse_without_retries(
     settings, mock_http, endpoint, payload, choice, code
 ):
     requests = mock_http(httpx.Response(200, json=choice))
-    client = TestClient(create_app(settings))
+    client = authenticated_client(settings)
 
     response = client.post(endpoint, json=payload)
 
@@ -466,7 +476,7 @@ def test_aihere_transient_failure_falls_back_to_amvera(settings, monkeypatch):
         ),
     )
 
-    response = TestClient(create_app(settings)).post(
+    response = authenticated_client(settings).post(
         "/v1/answers", json={"question": "Question"}
     )
 
@@ -482,7 +492,7 @@ def test_aihere_transient_failure_falls_back_to_amvera(settings, monkeypatch):
 @pytest.mark.parametrize("endpoint", ["/v1/answers", "/v1/answers/events"])
 def test_search_error_code_is_preserved(settings, mock_http, endpoint):
     mock_http(httpx.Response(429, json={"error": {"message": "private-body"}}))
-    response = TestClient(create_app(settings)).post(
+    response = authenticated_client(settings).post(
         endpoint, json={"question": "Question", "web_search": True}
     )
 
@@ -513,8 +523,8 @@ def test_http_error_body_is_opt_in_for_json_and_sse(
 ):
     mock_http(httpx.Response(404, text=body))
     caplog.set_level(logging.WARNING, logger="tracking_journal_ai")
-    client = TestClient(
-        create_app(replace(settings, expose_provider_error_body=enabled))
+    client = authenticated_client(
+        replace(settings, expose_provider_error_body=enabled)
     )
 
     response = client.post(endpoint, json=payload)

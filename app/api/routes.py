@@ -1,9 +1,11 @@
 """HTTP-маршруты AI-сервиса."""
 
+import hmac
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from app.api.sse import event_stream
@@ -15,6 +17,31 @@ from app.schemas import (
     ModelCatalog,
 )
 from app.services.service import AIService
+
+service_bearer = HTTPBearer(auto_error=False)
+
+
+async def require_service_auth(
+    request: Request,
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None, Depends(service_bearer)
+    ],
+) -> None:
+    provided = (
+        credentials.credentials
+        if credentials is not None and credentials.scheme.lower() == "bearer"
+        else ""
+    )
+    expected = request.app.state.ai_service_token
+    if not provided or not hmac.compare_digest(
+        provided.encode("utf-8"), expected.encode("utf-8")
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "service_auth_required", "message": "Valid service token required."},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
 
 router = APIRouter()
 
@@ -48,6 +75,7 @@ async def health() -> dict[str, str]:
     response_model=ModelCatalog,
     tags=["AI"],
     summary="List AIhere chat models and token prices",
+    dependencies=[Depends(require_service_auth)],
 )
 async def list_models(ai_service: ServiceDependency) -> ModelCatalog:
     """Возвращает каталог AIhere с признаком устаревших данных."""
@@ -59,6 +87,7 @@ async def list_models(ai_service: ServiceDependency) -> ModelCatalog:
     response_model=AnswerResponse,
     tags=["AI"],
     summary="Answer a question with optional web search and user records",
+    dependencies=[Depends(require_service_auth)],
 )
 async def answer(
     payload: AnswerRequest, ai_service: ServiceDependency
@@ -72,6 +101,7 @@ async def answer(
     response_model=EditResponse,
     tags=["AI"],
     summary="Rewrite or continue text without changing the source",
+    dependencies=[Depends(require_service_auth)],
 )
 async def edit(
     payload: EditRequest, ai_service: ServiceDependency
@@ -85,6 +115,7 @@ async def edit(
     response_class=EventSourceResponse,
     tags=["AI"],
     summary="Stream answer processing events (SSE)",
+    dependencies=[Depends(require_service_auth)],
 )
 async def answer_events(
     payload: AnswerRequest, ai_service: ServiceDependency
@@ -101,6 +132,7 @@ async def answer_events(
     response_class=EventSourceResponse,
     tags=["AI"],
     summary="Stream edit processing events (SSE)",
+    dependencies=[Depends(require_service_auth)],
 )
 async def edit_events(
     payload: EditRequest, ai_service: ServiceDependency
