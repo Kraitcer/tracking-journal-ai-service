@@ -10,6 +10,9 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from app.api.sse import event_stream
 from app.schemas import (
+    AiHereBalance,
+    AiHereImageCatalog,
+    AiHereUsage,
     AnswerRequest,
     AnswerResponse,
     EditRequest,
@@ -80,6 +83,41 @@ async def health() -> dict[str, str]:
 async def list_models(ai_service: ServiceDependency) -> ModelCatalog:
     """Возвращает каталог AIhere с признаком устаревших данных."""
     return await ai_service.list_models()
+
+
+@router.get(
+    "/v1/provider/aihere/image-prices",
+    response_model=AiHereImageCatalog,
+    tags=["billing"],
+    dependencies=[Depends(require_service_auth)],
+)
+async def aihere_image_prices(ai_service: ServiceDependency) -> AiHereImageCatalog:
+    """Возвращает тарифные позиции AIhere для изображений."""
+    return await ai_service.get_aihere_image_prices()
+
+
+@router.get(
+    "/v1/provider/aihere/balance",
+    response_model=AiHereBalance,
+    tags=["billing"],
+    dependencies=[Depends(require_service_auth)],
+)
+async def aihere_balance(ai_service: ServiceDependency) -> AiHereBalance:
+    """Возвращает нормализованный баланс AIhere."""
+    return await ai_service.get_aihere_balance()
+
+
+@router.get(
+    "/v1/provider/aihere/usage",
+    response_model=AiHereUsage,
+    tags=["billing"],
+    dependencies=[Depends(require_service_auth)],
+)
+async def aihere_usage(
+    ai_service: ServiceDependency,
+) -> AiHereUsage:
+    """Возвращает агрегированные расходы AIhere за период."""
+    return await ai_service.get_aihere_usage()
 
 
 @router.post(

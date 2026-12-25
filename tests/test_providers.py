@@ -81,6 +81,99 @@ def test_aihere_model_catalog_uses_documented_endpoint(settings, mock_http):
     assert requests[0].headers["authorization"] == "Bearer private-aihere-key"
 
 
+def test_aihere_image_catalog_preserves_variants_without_sending_key(settings, mock_http):
+    requests = mock_http(httpx.Response(200, json={
+        "generated_at": "2026-12-23T12:00:00Z",
+        "prices": [
+            {"label": "image-1k", "name": "Image 1K", "final": "2.17",
+             "groups": [{"name": "Картинки"}], "block": {"name": "Image"}},
+            {"label": "image-2k", "name": "Image 2K", "final": "3.26",
+             "doc_url": "/about/pictures/image", "groups": [],
+             "block": {"name": "Image"}, "subtitle": "Text to Image"},
+            {"label": "video", "name": "Video", "final": "7",
+             "groups": [{"name": "Видео"}], "doc_url": "/about/video/image"},
+        ],
+    }))
+    catalog = asyncio.run(AiHereClient(settings).list_image_prices())
+    assert [item.label for item in catalog.prices] == ["image-1k", "image-2k"]
+    assert catalog.prices[0].model_dump(mode="json")["final"] == "2.17"
+    assert catalog.prices[1].subtitle == "Text to Image"
+    assert str(requests[0].url) == "https://api.aihere.ru/api/v1/prices/catalog"
+    assert "authorization" not in requests[0].headers
+
+
+def test_aihere_image_catalog_route_requires_service_auth(settings, mock_http):
+    mock_http(httpx.Response(200, json={
+        "generated_at": "2026-12-23T12:00:00Z",
+        "prices": [{"label": "image", "name": "Image", "final": "2.17",
+                    "groups": [{"name": "Картинки"}]}],
+    }))
+    with TestClient(create_app(settings)) as client:
+        assert client.get("/v1/provider/aihere/image-prices").status_code == 401
+        response = client.get(
+            "/v1/provider/aihere/image-prices",
+            headers={"Authorization": f"Bearer {settings.ai_service_token}"},
+        )
+    assert response.status_code == 200
+    assert response.json()["prices"][0]["final"] == "2.17"
+
+
+@pytest.mark.parametrize("data", [
+    {},
+    {"generated_at": "today", "prices": []},
+    {"generated_at": "today", "prices": [
+        {"label": "image", "name": "Image", "final": None,
+         "groups": [{"name": "Картинки"}]},
+    ]},
+    {"generated_at": "today", "prices": [
+        {"label": "image", "name": "Image", "final": "1",
+         "groups": [{"name": "Картинки"}]},
+        {"label": "image", "name": "Image", "final": "2",
+         "groups": [{"name": "Картинки"}]},
+    ]},
+])
+def test_aihere_image_catalog_rejects_invalid_data(settings, mock_http, data):
+    mock_http(httpx.Response(200, json=data))
+    with pytest.raises(ProviderError) as caught:
+        asyncio.run(AiHereClient(settings).list_image_prices())
+    assert caught.value.code == "aihere_invalid_response"
+
+
+def test_aihere_balance_uses_documented_endpoint(settings, mock_http):
+    requests = mock_http(httpx.Response(200, json={"balance": 1234.5}))
+
+    result = asyncio.run(AiHereClient(settings).get_balance())
+
+    assert result["amount"] == 1234.5
+    assert result["currency"] == "RUB"
+    assert str(requests[0].url) == "https://api.aihere.ru/api/v1/balance"
+    assert requests[0].headers["authorization"] == "Bearer private-aihere-key"
+
+
+def test_aihere_usage_keeps_daily_aggregates_distinct_from_transactions(settings, mock_http):
+    requests = mock_http(httpx.Response(200, json={
+        "date_from": "2026-11-24",
+        "date_to": "2026-12-23",
+        "total_spent": 0.25,
+        "days": [{"date": "2026-12-23", "spent": 0.25, "requests": 2, "failed": 0}],
+        "models": [{"model": "test-model", "kind": "chat", "spent": 0.25, "requests": 2, "failed": 0}],
+    }))
+
+    result = asyncio.run(AiHereClient(settings).get_usage())
+
+    assert result["total_spent"] == 0.25
+    assert result["days"][0]["date"] == "2026-12-23"
+    assert result["models"][0]["model"] == "test-model"
+    assert str(requests[0].url) == "https://api.aihere.ru/api/v1/stats/usage"
+
+
+def test_aihere_usage_rejects_missing_statistics(settings, mock_http):
+    mock_http(httpx.Response(200, json={}))
+    with pytest.raises(ProviderError) as caught:
+        asyncio.run(AiHereClient(settings).get_usage())
+    assert caught.value.code == "aihere_invalid_response"
+
+
 @pytest.mark.parametrize("data", [{}, [{"id": "incomplete"}]])
 def test_aihere_rejects_malformed_model_catalog(settings, mock_http, data):
     mock_http(httpx.Response(200, json=data))

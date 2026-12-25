@@ -20,6 +20,9 @@ from app.api.providers import (
     TavilyClient,
 )
 from app.schemas import (
+    AiHereBalance,
+    AiHereImageCatalog,
+    AiHereUsage,
     AnswerContent,
     AnswerRequest,
     AnswerResponse,
@@ -120,6 +123,34 @@ class AIService:
             self._model_catalog = ModelCatalog(models=models, stale=False)
             self._model_catalog_expires = time.monotonic() + 300
             return self._model_catalog
+
+    async def get_aihere_balance(self) -> AiHereBalance:
+        """Получает баланс AIhere и преобразует его в стабильный DTO."""
+        try:
+            data = await self._catalog_client.get_balance()
+        except ProviderError as exc:
+            raise ServiceError(
+                str(exc), exc.status_code, exc.code, exc.provider_response
+            ) from exc
+        return AiHereBalance.model_validate(data)
+
+    async def get_aihere_image_prices(self) -> AiHereImageCatalog:
+        try:
+            return await self._catalog_client.list_image_prices()
+        except ProviderError as exc:
+            raise ServiceError(
+                str(exc), exc.status_code, exc.code, exc.provider_response
+            ) from exc
+
+    async def get_aihere_usage(self) -> AiHereUsage:
+        """Получает агрегированные расходы AIhere в стабильном формате."""
+        try:
+            data = await self._catalog_client.get_usage()
+        except ProviderError as exc:
+            raise ServiceError(
+                str(exc), exc.status_code, exc.code, exc.provider_response
+            ) from exc
+        return AiHereUsage.model_validate(data)
 
     async def answer(
         self,

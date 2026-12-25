@@ -1,13 +1,14 @@
 """HTTP-клиенты внешних сервисов генерации текста и веб-поиска."""
 
 import logging
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from typing import Any, ClassVar, Protocol
 
 import httpx
 from pydantic import TypeAdapter, ValidationError
 
-from app.schemas import ChatModel
+from app.schemas import AiHereImageCatalog, AiHereUsage, ChatModel
 from settings import Settings
 
 logger = logging.getLogger("tracking_journal_ai")
@@ -184,6 +185,78 @@ class AiHereClient:
         """Создаёт клиент с настройками API, модели и таймаута запросов."""
         self.settings = settings
 
+    async def list_image_prices(self) -> AiHereImageCatalog:
+        """Получает публичные тарифные позиции для изображений."""
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.settings.request_timeout_seconds
+            ) as client:
+                response = await client.get(
+                    f"{self.settings.aihere_base_url}/prices/catalog"
+                )
+                response.raise_for_status()
+                data = response.json()
+        except httpx.TimeoutException as exc:
+            raise ProviderError(
+                "aihere", "AIhere image catalog request timed out.", 504, code="timeout"
+            ) from exc
+        except httpx.HTTPStatusError as exc:
+            raise _provider_http_error(
+                "aihere", exc.response, self.settings.expose_provider_error_body
+            ) from exc
+        except httpx.RequestError as exc:
+            raise ProviderError(
+                "aihere", "Could not connect to AIhere.", code="connection_error"
+            ) from exc
+        except ValueError as exc:
+            raise ProviderError(
+                "aihere", "AIhere returned invalid catalog JSON.", code="invalid_json"
+            ) from exc
+
+        try:
+            if not isinstance(data, dict) or not isinstance(data.get("prices"), list):
+                raise ValueError("catalog must contain a list of prices")
+            prices = []
+            for item in data["prices"]:
+                if not isinstance(item, dict):
+                    raise ValueError("catalog entry must be an object")
+                groups = item.get("groups", [])
+                if not isinstance(groups, list) or not all(
+                    isinstance(group, dict) and isinstance(group.get("name"), str)
+                    for group in groups
+                ):
+                    raise ValueError("catalog entry has invalid groups")
+                doc_url = item.get("doc_url") or ""
+                if not isinstance(doc_url, str):
+                    raise ValueError("catalog entry has invalid documentation URL")
+                image_groups = {"Картинки", "Flux", "GPT Image", "Nano Banana"}
+                if not doc_url.startswith("/about/pictures/") and not any(
+                    group["name"] in image_groups for group in groups
+                ):
+                    continue
+                block = item.get("block") or {}
+                if not isinstance(block, dict):
+                    raise ValueError("catalog entry has invalid block")
+                prices.append({
+                    "label": item.get("label"),
+                    "name": item.get("name"),
+                    "subtitle": item.get("subtitle") or "",
+                    "group": block.get("name") or "",
+                    "final": item.get("final"),
+                })
+            catalog = AiHereImageCatalog.model_validate({
+                "generated_at": data.get("generated_at"),
+                "prices": prices,
+            })
+            if len({item.label for item in catalog.prices}) != len(catalog.prices):
+                raise ValueError("catalog contains duplicate image tariff labels")
+            return catalog
+        except (ValidationError, ValueError) as exc:
+            raise ProviderError(
+                "aihere", "AIhere returned an invalid image catalog.",
+                code="invalid_response",
+            ) from exc
+
     async def list_models(self) -> list[ChatModel]:
         """Получает актуальный каталог чат-моделей и их цены."""
         if not self.settings.aihere_api_key:
@@ -222,6 +295,107 @@ class AiHereClient:
         except ValidationError as exc:
             raise ProviderError(
                 "aihere", "AIhere returned an invalid model catalog.",
+                code="invalid_response",
+            ) from exc
+
+    async def get_balance(self) -> dict[str, object]:
+        """Получает баланс AIhere с запасными вариантами ключей ответа."""
+        if not self.settings.aihere_api_key:
+            raise ProviderError(
+                "aihere", "Set AIHERE_API_KEY before requesting balance.",
+                503, code="configuration_error",
+            )
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.settings.request_timeout_seconds
+            ) as client:
+                response = await client.get(
+                    f"{self.settings.aihere_base_url}/balance",
+                    headers={"Authorization": f"Bearer {self.settings.aihere_api_key}"},
+                )
+                response.raise_for_status()
+                data = response.json()
+        except httpx.TimeoutException as exc:
+            raise ProviderError(
+                "aihere", "AIhere balance request timed out.", 504, code="timeout"
+            ) from exc
+        except httpx.HTTPStatusError as exc:
+            raise _provider_http_error(
+                "aihere", exc.response, self.settings.expose_provider_error_body
+            ) from exc
+        except httpx.RequestError as exc:
+            raise ProviderError(
+                "aihere", "Could not connect to AIhere.", code="connection_error"
+            ) from exc
+        except ValueError as exc:
+            raise ProviderError(
+                "aihere", "AIhere returned invalid balance JSON.", code="invalid_json"
+            ) from exc
+        if not isinstance(data, dict):
+            raise ProviderError(
+                "aihere", "AIhere balance response must be an object.",
+                code="invalid_response",
+            )
+        amount = data.get("balance")
+        if amount is None:
+            amount = data.get("amount")
+        if not isinstance(amount, (int, float)) or isinstance(amount, bool):
+            raise ProviderError(
+                "aihere", "AIhere balance has no numeric amount.",
+                code="invalid_response",
+            )
+        currency = data.get("currency")
+        if not isinstance(currency, str) or not currency.strip():
+            currency = "RUB"
+        return {
+            "amount": float(amount),
+            "currency": currency.strip(),
+            "synced_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    async def get_usage(self) -> dict[str, object]:
+        """Получает агрегированную статистику AIhere за последние 30 дней."""
+        if not self.settings.aihere_api_key:
+            raise ProviderError(
+                "aihere", "Set AIHERE_API_KEY before requesting usage.",
+                503, code="configuration_error",
+            )
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.settings.request_timeout_seconds
+            ) as client:
+                response = await client.get(
+                    f"{self.settings.aihere_base_url}/stats/usage",
+                    headers={"Authorization": f"Bearer {self.settings.aihere_api_key}"},
+                )
+                response.raise_for_status()
+                data = response.json()
+        except httpx.TimeoutException as exc:
+            raise ProviderError(
+                "aihere", "AIhere usage request timed out.", 504, code="timeout"
+            ) from exc
+        except httpx.HTTPStatusError as exc:
+            raise _provider_http_error(
+                "aihere", exc.response, self.settings.expose_provider_error_body
+            ) from exc
+        except httpx.RequestError as exc:
+            raise ProviderError(
+                "aihere", "Could not connect to AIhere.", code="connection_error"
+            ) from exc
+        except ValueError as exc:
+            raise ProviderError(
+                "aihere", "AIhere returned invalid usage JSON.", code="invalid_json"
+            ) from exc
+        try:
+            if not isinstance(data, dict):
+                raise ValueError("usage response must be an object")
+            return AiHereUsage.model_validate({
+                **data,
+                "synced_at": datetime.now(timezone.utc).isoformat(),
+            }).model_dump(mode="json")
+        except (ValidationError, ValueError) as exc:
+            raise ProviderError(
+                "aihere", "AIhere returned invalid usage statistics.",
                 code="invalid_response",
             ) from exc
 

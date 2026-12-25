@@ -1,5 +1,7 @@
 """Схемы проверки запросов, структурированных AI-ответов и источников данных."""
 
+from datetime import date
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
@@ -24,6 +26,59 @@ class ModelCatalog(BaseModel):
 
     models: list[ChatModel]
     stale: bool
+
+
+class AiHereImagePrice(BaseModel):
+    label: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    subtitle: str = ""
+    group: str = ""
+    final: Decimal = Field(ge=0, allow_inf_nan=False)
+
+
+class AiHereImageCatalog(BaseModel):
+    generated_at: str = Field(min_length=1)
+    prices: list[AiHereImagePrice] = Field(min_length=1)
+
+
+class AiHereBalance(BaseModel):
+    """Актуальный баланс аккаунта AIhere."""
+
+    amount: float
+    currency: str = "RUB"
+    synced_at: str
+
+
+class AiHereUsageDay(BaseModel):
+    """Расходы AIhere за день, а не отдельная транзакция."""
+
+    date: date
+    spent: float = Field(ge=0, allow_inf_nan=False)
+    requests: int = Field(ge=0)
+    failed: int = Field(ge=0)
+
+
+class AiHereUsageModel(BaseModel):
+    model: str
+    kind: str
+    spent: float = Field(ge=0, allow_inf_nan=False)
+    requests: int = Field(ge=0)
+    failed: int = Field(ge=0)
+
+
+class AiHereUsage(BaseModel):
+    date_from: date
+    date_to: date
+    total_spent: float = Field(ge=0, allow_inf_nan=False)
+    days: list[AiHereUsageDay]
+    models: list[AiHereUsageModel]
+    synced_at: str
+
+    @model_validator(mode="after")
+    def validate_period(self) -> "AiHereUsage":
+        if self.date_from > self.date_to:
+            raise ValueError("date_from must not be after date_to")
+        return self
 
 
 class UserRecord(BaseModel):
